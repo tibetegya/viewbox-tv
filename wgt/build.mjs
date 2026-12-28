@@ -26,6 +26,7 @@ await build({
     MODULE_SRC: JSON.stringify(await readFile(here('../dist/main.js'), 'utf8')),
     BUNDLE_VERSION: JSON.stringify(bundleVersion),
     SERVICE_VERSION: String(viewboxService || 1),
+    DIAG: String(!!process.env.DIAG),
   },
   legalComments: 'none',
 });
@@ -45,4 +46,4 @@ execFileSync('sips', ['-p', '512', '512', join(stage, 'icon.png')], { stdio: 'ig
 await rm(out, { force: true });
 execFileSync('zip', ['-q', '-r', '-X', out, '.'], { cwd: stage });
 await rm(stage, { recursive: true });
-console.log(`built dist/ViewboxTV.wgt (${version})`);
+console.log(`built dist/ViewboxTV.wgt (${version}${process.env.DIAG ? ', diagnostic build: do not publish' : ''})`);

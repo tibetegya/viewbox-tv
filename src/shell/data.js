@@ -1,6 +1,7 @@
 // Data for the Jellyfin-style shell, all from the site itself (PRD Appendix A.2). Same-origin only: the site's CSP
 // blocks everything else from injected code.
 import { swr } from './cache.js';
+import { mergePages, pickTitle } from './services.js';
 
 export const IMG = 'https://img.xcdn.to/t/p';
 export const unescape = (s) => String(s || '').replace(/\\(['"])/g, '$1'); // the site escapes quotes in alt text
@@ -61,6 +62,12 @@ export function progressIndex(entries) {
 }
 export const progressOf = (idx, c) => (c.type === 'movie' ? idx.movie[c.pid] : c.season ? idx.episode[`${c.pid}:${c.season}:${c.episode}`] : idx.show[c.pid]) || 0;
 
+// The episodes after this one, in the site's own order: data-epid counts down to 1 = the latest, across seasons.
+export function nextEpisodes(episodes, season, episode, max = 6) {
+  const cur = episodes.find((x) => x.season === season && x.episode === episode);
+  return cur ? episodes.filter((x) => x.epid < cur.epid).sort((a, b) => b.epid - a.epid).slice(0, max) : [];
+}
+
 export const backdropFromHtml = (html) => (/url\("?https:\/\/img\.xcdn\.to\/t\/p\/w1280\/([A-Za-z0-9_-]+\.jpg)/.exec(html) || [])[1] || null;
 
 // ---- DOM parsers --------------------------------------------------------------------------------------------
@@ -76,9 +83,18 @@ export function parseCards(root) {
       title: unescape(c.querySelector('img')?.alt?.trim() || c.querySelector('.card-footer')?.textContent.trim() || ''),
       year: /^\d{4}$/.test(badge) ? badge : c.querySelector('.card-text.t12')?.textContent.trim() || '',
       poster, season: season ? +season : null, episode: episode ? +episode : null,
+      // The site puts a camera icon on cam recordings (new theatrical releases).
+      quality: c.querySelector('.card-badge.top [class*="fa-video"]') ? 'CAM' : 'HD',
       rating: c.querySelector('.card-badge.bottom .badge')?.textContent.trim() || '',
     };
   });
+}
+
+// "You may also like" on a title's page. Its section by name, else every title card there: the page has no other list.
+export function parseSimilar(doc) {
+  const own = (/\/watch\/(?:tv|movie)\/(\d+)/.exec(doc.querySelector('meta[property="og:url"]')?.content || '') || [])[1];
+  const named = parseCards(doc.querySelector('.section-watch-recomm') || doc.createElement('div'));
+  return (named.length ? named : parseCards(doc)).filter((c, i, all) => c.pid !== own && !c.season && all.findIndex((x) => x.pid === c.pid) === i);
 }
 
 export function parseHero(root) {
@@ -105,6 +121,12 @@ export function parseHome(root) {
   const row = (k) => parseCards(root.querySelector(`.contentList${k}`) || root.createElement('div'));
   return { hero: parseHero(root), popular: row('R'), latest: row('E'), tv: row('T'), movies: row('M') };
 }
+
+// Nothing at all on Home: the site answered with something else (a notice, a check, signed-out visitors turned away).
+// Sent to signed-out visitors instead of any page when the site is busy ("...all our servers are full right now").
+export const isFull = (text) => /all our servers are full/i.test(text || '');
+
+export const emptyHome = (d) => !d || !['hero', 'popular', 'latest', 'tv', 'movies'].some((k) => d[k] && d[k].length);
 
 const lastPage = (root) => Math.max(1, ...[...root.querySelectorAll('.searchnav[data-p]')].map((a) => +a.dataset.p || 1));
 
@@ -135,7 +157,7 @@ export function parseDetails(doc, html) {
     genres: links('genre'),
     network: links('network')[0] || '',
     seasons,
-    similar: parseCards(doc.querySelector('.section-watch-recomm') || doc.createElement('div')),
+    similar: parseSimilar(doc),
     trailer: (ov?.querySelector('[data-ytlink]') || doc.querySelector('[data-ytlink]'))?.dataset.ytlink || null,
   };
 }
@@ -146,7 +168,9 @@ const toDoc = (html) => new DOMParser().parseFromString(html, 'text/html');
 async function get(url) {
   const r = await fetch(url, { credentials: 'same-origin' });
   if (!r.ok) throw new Error(`${r.status} ${url}`);
-  return r.text();
+  const html = await r.text();
+  if (isFull(html)) throw new Error(`site full ${url}`); // it would parse as a page without titles, and be cached
+  return html;
 }
 
 // Library pages and searches are served from the cache at once and revalidated (onFresh gets changed results).
@@ -162,6 +186,66 @@ export function search(query, page = 1, onFresh) {
     const doc = toDoc(await get(`/search/${encodeURIComponent(query)}?ajax=1&tab=movies,tvshows${page > 1 ? `&page=${page}` : ''}`));
     return { cards: parseCards(doc), lastPage: lastPage(doc) };
   }, onFresh);
+}
+
+// Shows of a streaming service (services.js), via the site's "@network:" search. Fails only if every name's request fails.
+export async function serviceShows(service, page = 1, sort = 'latest') {
+  const results = await Promise.all(service.networks.map(async (n) => {
+    try {
+      const doc = toDoc(await get(`/search/${encodeURIComponent(`@network: ${n}`)}?ajax=1&tab=tvshows&sort=${sort}${page > 1 ? `&page=${page}` : ''}`));
+      return { cards: parseCards(doc), lastPage: lastPage(doc) };
+    } catch (e) { return e; }
+  }));
+  const ok = results.filter((r) => !(r instanceof Error));
+  if (!ok.length) throw results[0];
+  return mergePages(ok);
+}
+
+// Movies of a streaming service: TMDB's list (asked through the extension, content/tv-bridge.js), then each one looked up
+// on the site, so only movies it has are shown. Lookups are remembered for a day, misses included.
+let reqs = 0;
+const askMovies = (service, sort, page) => new Promise((resolve, reject) => {
+  const id = `${Date.now()}-${reqs += 1}`;
+  const done = (fn, v) => { clearTimeout(timer); document.removeEventListener('vb-movies-result', on); fn(v); };
+  const on = (e) => {
+    const { id: got, res } = JSON.parse(e.detail);
+    if (got !== id) return;
+    if (!res || res.error) done(reject, new Error((res && res.error) || 'No answer')); else done(resolve, res);
+  };
+  const timer = setTimeout(() => done(reject, new Error('No answer from the extension')), 20000);
+  document.addEventListener('vb-movies-result', on);
+  document.dispatchEvent(new CustomEvent('vb-movies', { detail: JSON.stringify({ id, service: service.id, sort, page }) }));
+});
+
+const FOUND_KEY = 'fc-tv-movies'; // { tmdbId (shows: 'tv' + tmdbId): { t, c: card or null } }
+const DAY = 24 * 3600e3;
+// The site's cards for TMDB titles ({ id, title, year, poster }), in their order; without the ones it doesn't have.
+export async function findOnSite(titles, type = 'movie') {
+  const key = (m) => (type === 'movie' ? m.id : `tv${m.id}`);
+  let found = {};
+  try { found = JSON.parse(localStorage.getItem(FOUND_KEY)) || {}; } catch {}
+  for (const [k, v] of Object.entries(found)) if (Date.now() - v.t > DAY) delete found[k];
+  const queue = titles.filter((m) => !found[key(m)]);
+  let failed = null;
+  let answered = titles.length - queue.length;
+  // ponytail: one site search per title, 4 at a time; use a bulk lookup if the site ever offers one.
+  await Promise.all(Array.from({ length: 4 }, async () => {
+    for (let m = queue.shift(); m; m = queue.shift()) {
+      try {
+        const doc = toDoc(await get(`/search/${encodeURIComponent(m.title)}?ajax=1&tab=${type === 'movie' ? 'movies' : 'tvshows'}`));
+        found[key(m)] = { t: Date.now(), c: pickTitle(parseCards(doc), m, type) };
+        answered += 1;
+      } catch (e) { failed = e; } // not remembered: tried again next time
+    }
+  }));
+  if (failed && !answered) throw failed;
+  const recent = Object.entries(found).sort((a, b) => b[1].t - a[1].t).slice(0, 800);
+  try { localStorage.setItem(FOUND_KEY, JSON.stringify(Object.fromEntries(recent))); } catch {}
+  return titles.map((m) => found[key(m)] && found[key(m)].c).filter(Boolean);
+}
+export async function serviceMovies(service, page = 1, sort = 'latest') {
+  const { movies, lastPage: last } = await askMovies(service, sort, page);
+  return { cards: await findOnSite(movies), lastPage: last };
 }
 
 // First page of a library as the site rendered it (the page we're on).

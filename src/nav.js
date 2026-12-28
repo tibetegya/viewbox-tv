@@ -39,8 +39,8 @@ export function pickNext(from, candidates, dir) {
 }
 
 const FOCUSABLE = 'a[href], button, input, select, textarea, [role="button"], .cflip, tr.eplist, .watch-season';
-// Never focus these: on the site they reset watch progress for an episode / the whole show.
-const NEVER = '.resetwatchedep, .resetwatchedall';
+// Never focus these: on the site they reset watch progress for an episode / the whole show. (The hero's arrows are for the mouse.)
+const NEVER = '.resetwatchedep, .resetwatchedall, .vb-heroarrow';
 
 function visible(el) {
   const r = el.getBoundingClientRect();
@@ -55,11 +55,12 @@ function overlayRoots() {
 }
 
 export function candidates() {
+  const dialog = document.querySelector('dialog[open]'); // card menu / trailer: nothing behind it
   const roots = overlayRoots();
   const modal = roots.find((r) => r.querySelector('[aria-modal="true"]'));
   const inside = roots.find((r) => r === activeEl()?.getRootNode());
   // A modal prompt, or the card you're already in, keeps the arrows to itself (Back / "Not now" gets you out).
-  const scope = modal ? [modal] : inside ? [inside] : [document, ...roots];
+  const scope = dialog ? [dialog] : modal ? [modal] : inside ? [inside] : [document, ...roots];
   const els = scope.flatMap((root) => [...root.querySelectorAll(FOCUSABLE)]).filter((el) => !el.matches(NEVER) && visible(el));
   // One stop per card / episode row: drop targets nested inside another target.
   const set = new Set(els);

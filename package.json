@@ -1,6 +1,6 @@
 {
   "name": "viewbox-tv-tizenbrew",
-  "version": "0.7.2",
+  "version": "0.17.1",
   "private": true,
   "description": "Jellyfin-style TV UI (TV layout) for a streaming site: home rows, libraries, search, details, player OSD, next-episode countdown, 'Are you still watching?'. Pick the site address on the TV.",
   "packageType": "mods",
@@ -19,14 +19,17 @@
   "scripts": {
     "build": "node build.mjs",
     "test": "node --test test/*.test.mjs",
-    "wgt": "npm run build && node wgt/build.mjs"
+    "wgt": "npm run build && node wgt/build.mjs",
+    "preview": "npm run build && node preview/run.mjs",
+    "preview:sample": "npm run build && node preview/run.mjs --sample"
   },
   "devDependencies": {
     "@babel/core": "^7.26.0",
     "@babel/preset-env": "^7.26.0",
     "adbhost": "^0.0.2",
     "chrome-remote-interface": "^0.25.7",
-    "esbuild": "^0.25.0"
+    "esbuild": "^0.25.0",
+    "tweetnacl": "^1.0.3"
   },
-  "viewboxService": 1
+  "viewboxService": 4
 }

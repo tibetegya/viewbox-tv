@@ -2,6 +2,7 @@
 // only). Shown at launch when there are 2+ profiles (shell.js), from the header avatar (/home#profiles) and from
 // Settings (/home#profiles-manage). OK picks a profile; holding OK (or manage mode) opens the editor.
 import { h, icon, isSignedIn, keyHook } from './ui.js';
+import { fullscreenButton } from './fullscreen.js';
 import {
   loadProfiles, saveProfiles, currentProfile, addProfile, updateProfile, removeProfile, switchTo, markChosen,
   createCode, codeExists, formatCode, validCode, hashPin, checkPin, initialOf, PALETTE, MAX_PROFILES,
@@ -36,6 +37,7 @@ export function profilesView(app, { manage = false, onDone } = {}) {
     }
     root.className = `nv-profiles${cards.length >= 5 ? ' nv-profiles--compact' : ''}`;
     root.replaceChildren(
+      h('div', { class: 'jf-corner' }, fullscreenButton()),
       h('div', { class: 'nv-profiles__brand' }, 'Viewbox'),
       h('h1', { class: 'nv-profiles__title' }, manage ? 'Manage Profiles' : 'Who\'s watching?'),
       h('p', { class: 'nv-profiles__subtitle' }, manage ? 'Select a profile to edit, or add a new one' : 'Select a profile to continue'),

@@ -3,12 +3,15 @@
 // A Tizen web app can't inject script into a remote site, so, like TizenBrew, this service asks the TV's own sdbd
 // (Developer Mode with Host PC IP 127.0.0.1) to relaunch the app with a DevTools port, then injects the bundled
 // module (dist/main.js, embedded at build time as MODULE_SRC) into every page over the DevTools protocol.
-/* global tizen, MODULE_SRC */
+/* global tizen, MODULE_SRC, DIAG */
 // No 'use strict' here: esbuild hoists it over the whole bundle, and adbhost assigns an undeclared global
 // (`packet = …` in _onPacket), which throws in strict mode — the service then dies on sdbd's first reply.
 
-import { loadBundle, check, download, markVerified, rollback } from './updater.js';
+import { loadBundle, check, download, markVerified, rollback, DIR } from './updater.js';
+import { art, hasKey, setKey } from './art.js';
+import { createLink } from './link.js';
 
+const fs = require('fs');
 const http = require('http');
 const adbhost = require('adbhost');
 const CDP = require('chrome-remote-interface');
@@ -26,17 +29,57 @@ let connecting = false; // a debug relaunch is in progress
 
 // Step log, so the start page can show where launching stopped.
 const logs = [];
+const LOG_FILE = `${DIR}/diag.log`; // diagnostic build: kept on disk, to see what a service that died was doing
+if (DIAG) { try { logs.push(...fs.readFileSync(LOG_FILE, 'utf8').split('\n').slice(-30), '---- service restarted'); } catch (e) {} }
 function log(msg) {
   logs.push(`${Math.round(process.uptime())}s ${msg}`);
   if (logs.length > 60) logs.shift();
+  if (DIAG) { try { fs.mkdirSync(DIR, { recursive: true }); fs.writeFileSync(LOG_FILE, logs.join('\n')); } catch (e) {} }
   console.log(`[viewbox] ${msg}`);
 }
+// One failed request must not take the service (and with it casting, artwork and updates) down.
+process.on('uncaughtException', (e) => log(`uncaught: ${(e && e.stack) || e}`));
+process.on('unhandledRejection', (e) => log(`unhandled: ${(e && e.stack) || e}`));
 
 // 127.0.0.1:8083 — `/` the step log; `/launch` the start page's handshake (see launch()).
 http.createServer((req, res) => {
   res.writeHead(200, { 'Content-Type': 'text/plain; charset=utf-8', 'Access-Control-Allow-Origin': '*' });
   res.end(req.url === '/launch' ? launch() : logs.join('\n'));
 }).on('error', (e) => log(`log server: ${e.message}`)).listen(8083, '127.0.0.1');
+
+// Casting: commands from a connected laptop (link.js) run in the page (src/shell/remote.js).
+const link = createLink({
+  file: `${DIR}/laptops.json`,
+  log,
+  onLinked: () => { if (client) client.Runtime.evaluate({ expression: "window.dispatchEvent(new CustomEvent('vb-linked'))" }).catch(() => {}); },
+  run(msg) {
+    if (!client) throw new Error('Open Viewbox TV on the TV first.');
+    const expression = `window.__vbRemote ? window.__vbRemote(${JSON.stringify(msg)}) : { ok: false, error: 'Viewbox TV is still starting. Try again in a moment.' }`;
+    return Promise.race([
+      client.Runtime.evaluate({ expression, awaitPromise: true, returnByValue: true })
+        .then((r) => (r.exceptionDetails || !r.result.value ? { ok: false, error: 'That didn\'t work on the TV.' } : r.result.value)),
+      new Promise((resolve, reject) => { setTimeout(() => reject(new Error('The TV didn\'t answer in time.')), 15000); }),
+    ]);
+  },
+});
+
+// Diagnostic build only (DIAG=1 npm run wgt): GET http://<tv>:47825/ from a computer on the network → the step log and
+// what state the page is in. Never in a normal build.
+if (DIAG) {
+  const probe = `JSON.stringify({ at: location.pathname + location.hash, ready: document.readyState, classes: document.documentElement.className,
+    focus: document.activeElement && document.activeElement.tagName + '.' + document.activeElement.className, hasFocus: document.hasFocus(), visible: document.visibilityState,
+    siteMarkup: { favourites: !!document.querySelector('a[href="/mylists/favorites"]'), csrf: !!document.querySelector('meta[name="csrf-token"]'), account: !!document.querySelector('a[href="/account"]') },
+    counts: Object.fromEntries(['.cflip[data-href]', '.contentListR', '.contentListE', '.contentListT', '.contentListM', '.carousel-item', '#fc-app .jf-card', 'script', 'form'].map((s) => [s, document.querySelectorAll(s).length])),
+    frames: [...document.querySelectorAll('iframe')].map((f) => { try { return new URL(f.src).host; } catch (e) { return 'inline'; } }),
+    dialogs: document.querySelectorAll('dialog[open]').length, overlay: !!window.__fcTvError && window.__fcTvError, keys: window.__vbKeys })`;
+  http.createServer((req, res) => {
+    const slow = new Promise((resolve) => { setTimeout(() => resolve('NO ANSWER IN 4 s: the page is frozen'), 4000); });
+    const page = client ? client.Runtime.evaluate({ expression: probe, returnByValue: true }).then((r) => (r.exceptionDetails ? JSON.stringify(r.exceptionDetails) : r.result.value), (e) => e.message) : Promise.resolve('not attached');
+    Promise.race([page, slow]).then((p) => { res.writeHead(200, { 'Content-Type': 'text/plain; charset=utf-8' }); res.end(`${p}\n\n${logs.join('\n')}\n`); });
+  }).on('error', (e) => log(`diag: ${e.message}`)).listen(47825, '0.0.0.0');
+}
+// Which remote buttons reach the page (not while typing), and its script errors.
+const DIAG_PAGE = `window.__vbKeys = []; addEventListener('keydown', (e) => { if (!/INPUT|TEXTAREA/.test(e.target.tagName)) window.__vbKeys = window.__vbKeys.concat(e.keyCode + (e.repeat ? 'r' : '')).slice(-20); }, true); addEventListener('error', (e) => { window.__vbKeys.push(String(e.message).slice(0, 120)); });\n`;
 
 // Inject at document start in every new page (no flash of the site's own UI), plus into contexts that already exist.
 // main.js guards against running twice (window.__fcTv).
@@ -52,11 +95,19 @@ function attach(port, host, attempt) {
         .catch((e) => log(`inject failed: ${e.message}`));
     });
     c.on('Runtime.bindingCalled', (msg) => { if (msg.name === '__vbHost') onHost(c, msg); });
+    // While DevTools is attached, alert() and friends wait for an answer from here: nothing shows on the TV and the page
+    // stays frozen until one comes. Notices are accepted, questions declined, leaving a page allowed.
+    c.on('Page.javascriptDialogOpening', (d) => {
+      log(`page ${d.type}: ${String(d.message).slice(0, 80)}`);
+      c.Page.handleJavaScriptDialog({ accept: d.type === 'alert' || d.type === 'beforeunload' }).catch((e) => log(`dialog: ${e.message}`));
+    });
+    // The interface's own warnings (never codes or passwords) belong in the step log too.
+    c.on('Runtime.consoleAPICalled', (m) => { const t = m.args[0] && m.args[0].value; if (typeof t === 'string' && t.indexOf('[viewbox') === 0) log(t.slice(0, 200)); });
     c.Runtime.enable();
     // The binding must exist before the page reloads, or its first document can't reach us.
     c.Runtime.addBinding({ name: '__vbHost' }).catch((e) => log(`binding failed: ${e.message}`))
       .then(() => c.Page.enable())
-      .then(() => c.Page.addScriptToEvaluateOnNewDocument({ source: bundle.code }))
+      .then(() => c.Page.addScriptToEvaluateOnNewDocument({ source: (DIAG ? DIAG_PAGE : '') + bundle.code }))
       .then((r) => { scriptId = r && r.identifier; return c.Page.reload(); }) // the start page loaded before we attached
       .then(() => { log(`document-start script registered (v${bundle.version}${bundle.downloaded ? ', downloaded' : ''}), page reloaded`); if (!bundle.verified) guardBoot(c); })
       .catch((e) => log(`Page setup failed: ${e.message}`));
@@ -107,6 +158,21 @@ async function onHost(c, msg) {
       lastNotice = `Updated to v${next.version} (from v${from}).`;
       await swapTo(c, { ...next, downloaded: true, verified: false });
       guardBoot(c);
+    } else if (req.cmd === 'link-start') {
+      answer({ ok: true, ...(await link.start()) });
+    } else if (req.cmd === 'link-stop') {
+      await link.stop();
+      answer({ ok: true });
+    } else if (req.cmd === 'link-forget') {
+      await link.forget();
+      answer({ ok: true });
+    } else if (req.cmd === 'art') {
+      answer({ ok: true, art: await art(req) });
+    } else if (req.cmd === 'tmdb-key') { // with a key: check and keep it; without: is there one?
+      if (typeof req.key === 'string') await setKey(req.key);
+      answer({ ok: true, set: hasKey() });
+    } else if (req.cmd === 'link-info') {
+      answer({ ok: true, count: link.count() });
     } else {
       answer({ ok: false, error: 'unknown command' });
     }

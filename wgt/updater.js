@@ -10,7 +10,7 @@ const path = require('path');
 const https = require('https');
 
 const REPO = 'tibetegya/viewbox-tv';
-const DIR = process.env.VIEWBOX_DATA || '/home/owner/share/viewbox-tv';
+export const DIR = process.env.VIEWBOX_DATA || '/home/owner/share/viewbox-tv';
 const file = (n) => path.join(DIR, n);
 
 function get(url, asJson) {

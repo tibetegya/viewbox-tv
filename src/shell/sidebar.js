@@ -1,6 +1,7 @@
 // Left sidebar (Nuvio TV style): a collapsed icon rail on Home and list pages. It expands with labels while focus is
 // inside it (CSS :focus-within); ← from the leftmost item of any screen enters it at the current section (nav.js).
 import { h, icon, clock, isSignedIn } from './ui.js';
+import { fullscreenButton } from './fullscreen.js';
 import { currentProfile, initialOf } from './profiles.js';
 
 const ITEMS = [
@@ -27,6 +28,6 @@ export function sidebar(active) {
 export function railLayout(app, active, main, title) {
   main.classList.add('jf-main--rail');
   // The title sits outside <main>: screens redraw their <main> contents.
-  app.append(sidebar(active), h('div', { class: 'jf-corner' }, !isSignedIn() && h('a', { class: 'jf-signin', href: '/home#settings' }, 'Sign in'), clock()),
+  app.append(sidebar(active), h('div', { class: 'jf-corner' }, !isSignedIn() && h('a', { class: 'jf-signin', href: '/home#settings' }, 'Sign in'), fullscreenButton(), clock()),
     title ? h('h1', { class: 'jf-pagetitle jf-pagetitle--rail' }, title) : '', main);
 }

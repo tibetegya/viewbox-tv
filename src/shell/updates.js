@@ -10,7 +10,7 @@ let seq = 0;
 
 export const hostAvailable = () => typeof window.__vbHost === 'function';
 
-export function request(cmd, timeout = 30000) {
+export function request(cmd, timeout = 30000, args = {}) {
   return new Promise((resolve, reject) => {
     if (!hostAvailable()) return reject(new Error('Updates come from TizenBrew for this install.'));
     const id = ++seq;
@@ -23,7 +23,7 @@ export function request(cmd, timeout = 30000) {
     };
     const t = setTimeout(() => { done(); reject(new Error('The app didn\'t answer — try again.')); }, timeout);
     window.addEventListener('vb-host', on);
-    window.__vbHost(JSON.stringify({ id, cmd, version: typeof VERSION === 'string' ? VERSION : '' }));
+    window.__vbHost(JSON.stringify({ ...args, id, cmd, version: typeof VERSION === 'string' ? VERSION : '' }));
   });
 }
 

@@ -1,5 +1,6 @@
 // New-episode tracking from the site's own show pages (same origin, so the site's CSP allows it — TMDB is blocked on the TV).
-import { countNew } from '../../scan.js';
+import { countNew } from '../../ext/scan.js';
+import { isFull } from './shell/data.js';
 
 export { countNew };
 
@@ -30,6 +31,10 @@ export const save = (shows) => { try { localStorage.setItem(key(), JSON.stringif
 export const favoritePids = () => Object.keys(localStorage).filter((k) => k.startsWith('bm:t:')).map((k) => k.slice(5));
 
 const SCAN_EVERY = 6 * 3600e3;
+// Set when the page starts navigating away: in-flight fetches then reject with "Failed to fetch", which is expected, not an error.
+let leavingPage = false;
+if (typeof window !== 'undefined') for (const ev of ['beforeunload', 'pagehide']) window.addEventListener(ev, () => { leavingPage = true; }); // no window in the unit tests
+export const leaving = () => leavingPage;
 const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
 
 // One show page per favorite, sequential and spaced out. Runs when the app opens and when it's stale.
@@ -41,12 +46,16 @@ export async function scan(force) {
   for (const pid of pids) {
     const s = (shows[pid] ??= { lastSeenAt: Date.now() });
     if (!force && s.scannedAt && Date.now() - s.scannedAt < SCAN_EVERY) continue;
+    if (leavingPage) break;
     try {
-      const html = await (await fetch(`/watch/tv/${pid}`)).text();
+      const r = await fetch(`/watch/tv/${pid}`);
+      if (!r.ok) throw new Error(`HTTP ${r.status}`); // an error page would parse as a show with no episodes
+      const html = await r.text();
+      if (isFull(html)) throw new Error('site full'); // so would this
       Object.assign(s, parseShowPage(new DOMParser().parseFromString(html, 'text/html')), { scannedAt: Date.now() });
       save(shows);
     } catch (e) {
-      console.warn('[viewbox-tv] scan failed', pid, e);
+      if (!leavingPage) console.warn('[viewbox-tv] scan failed', pid, e);
     }
     await sleep(300);
   }

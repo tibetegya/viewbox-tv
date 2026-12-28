@@ -3,27 +3,14 @@
 /* global VERSION */
 import { h, isSignedIn, toast } from './ui.js';
 import { railLayout } from './sidebar.js';
-import { hostAvailable, checkNow, updateNow } from './updates.js';
+import { isDesktop } from './desktop.js';
+import { signIn, openPairing, reloadSignedIn } from './signin.js';
+import { castingSection } from './casting.js';
+import { installSection } from './install.js';
+import { hostAvailable, request, checkNow, updateNow } from './updates.js';
 import { loadProfiles, currentProfile, initialOf } from './profiles.js';
 
 const SETTINGS_KEY = 'fc-tv-settings';
-
-// Same request the site's own sign-in form sends, including the CSRF header its $.ajaxSetup adds to every POST.
-async function signIn(email, password) {
-  const r = await fetch('/ajax/viplogin', {
-    method: 'POST',
-    headers: {
-      'Content-Type': 'application/x-www-form-urlencoded; charset=UTF-8',
-      'X-Requested-With': 'XMLHttpRequest',
-      'X-CSRF-Token': document.querySelector('meta[name="csrf-token"]')?.content || '',
-    },
-    body: JSON.stringify({ uname: email, passw: password }),
-  });
-  const body = await r.text();
-  if (r.status === 401) throw new Error(body.slice(0, 120) || 'Wrong email or password.');
-  if (!r.ok) throw new Error(`Sign-in failed (HTTP ${r.status}).`);
-  if (/"status"\s*:\s*"expired"/.test(body)) throw new Error('Your VIP membership has expired.');
-}
 
 const field = (label, input) => h('label', { class: 'jf-field' }, h('span', { class: 'jf-field__label' }, label), input);
 
@@ -39,13 +26,14 @@ export function settingsView(app) {
   const signInBtn = h('button', { class: 'jf-button', onclick: async () => {
     if (!email.value.trim() || !password.value) { accountMsg.textContent = 'Enter your VIP email and password.'; return; }
     accountMsg.textContent = 'Signing in…';
-    try { await signIn(email.value.trim(), password.value); accountMsg.textContent = 'Signed in.'; setTimeout(() => location.reload(), 600); } catch (e) { accountMsg.textContent = e.message; }
+    try { await signIn(email.value.trim(), password.value); accountMsg.textContent = 'Signed in.'; setTimeout(reloadSignedIn, 600); } catch (e) { accountMsg.textContent = e.message; }
   } }, 'Sign in');
+  const pairBtn = !isDesktop() && h('button', { class: 'jf-button', onclick: () => openPairing() }, 'Sign in with your laptop or phone');
   const account = h('section', { class: 'jf-settings__section' },
     h('h2', { class: 'jf-section__title' }, 'Account'),
     signedIn
       ? h('p', { class: 'jf-settings__status' }, '✓ Signed in to your VIP account.')
-      : h('div', { class: 'jf-settings__form' }, h('p', { class: 'jf-settings__status' }, 'Not signed in. Your lists need a VIP sign-in.'), field('Email', email), field('Password', password), signInBtn, accountMsg));
+      : h('div', { class: 'jf-settings__form' }, h('p', { class: 'jf-settings__status' }, 'Not signed in. Your lists need a VIP sign-in.'), pairBtn, pairBtn && h('p', { class: 'jf-settings__status' }, 'Or type it here:'), field('Email', email), field('Password', password), signInBtn, accountMsg));
 
   // ---- Profiles (each tied to a sync code: its favourites and watch history)
   const profiles = loadProfiles();
@@ -71,6 +59,18 @@ export function settingsView(app) {
     toast(`Autoplay ${p.autoplayEnabled ? 'on' : 'off'}`);
   } }, 'Play the next episode automatically');
   const playback = h('section', { class: 'jf-settings__section' }, h('h2', { class: 'jf-section__title' }, 'Playback'), autoplayBtn);
+
+  // ---- Title artwork (TV: the service asks TMDB with the viewer's key; in the extension the key is in its own settings)
+  const artMsg = h('p', { class: 'jf-settings__status', role: 'status' });
+  const artKey = h('input', { class: 'jf-input', type: 'text', autocomplete: 'off', spellcheck: 'false', placeholder: '32 letters and digits' });
+  const showKey = ({ set }) => { artMsg.textContent = set ? '✓ Titles show their own artwork, director and streaming services.' : 'Shows titles with their own artwork, plus the director and streaming services. Needs a free API key (v3) from themoviedb.org.'; };
+  const artBtn = h('button', { class: 'jf-button', onclick: async () => {
+    artMsg.textContent = 'Checking…';
+    try { showKey(await request('tmdb-key', 30000, { key: artKey.value })); artKey.value = ''; } catch (e) { artMsg.textContent = e.message; }
+  } }, 'Save');
+  const artwork = !isDesktop() && hostAvailable() && h('section', { class: 'jf-settings__section' }, h('h2', { class: 'jf-section__title' }, 'Title artwork'),
+    h('div', { class: 'jf-settings__form' }, artMsg, field('TMDB API key', artKey), artBtn, h('p', { class: 'jf-settings__about' }, 'This product uses the TMDB API but is not endorsed or certified by TMDB.')));
+  if (artwork) request('tmdb-key').then(showKey, (e) => { artMsg.textContent = /unknown command/.test(e.message) ? 'Needs the newer Viewbox TV app: install the latest ViewboxTV.wgt.' : e.message; });
 
   // ---- About (for troubleshooting)
   const about = h('section', { class: 'jf-settings__section' },
@@ -98,8 +98,8 @@ export function settingsView(app) {
   const updates = h('section', { class: 'jf-settings__section' },
     h('h2', { class: 'jf-section__title' }, 'Updates'),
     hostAvailable() ? h('div', { class: 'jf-settings__form' }, upBtn, upMsg)
-      : h('p', { class: 'jf-settings__status' }, 'This install updates through TizenBrew (the module version you added there).'));
+      : h('p', { class: 'jf-settings__status' }, window.__vbExtension ? 'This install updates with the browser extension.' : 'This install updates through TizenBrew (the module version you added there).'));
 
-  main.append(account, sync, playback, updates, about);
-  setTimeout(() => (signedIn ? sync.querySelector('.jf-button') : email).focus({ preventScroll: true }), 0);
+  main.append(...[account, sync, playback, artwork, isDesktop() ? installSection() : castingSection(), updates, about].filter(Boolean));
+  setTimeout(() => (signedIn ? sync.querySelector('.jf-button') : pairBtn || email).focus({ preventScroll: true }), 0);
 }

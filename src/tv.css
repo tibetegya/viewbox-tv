@@ -22,7 +22,7 @@ html.fc-tv .player:not(.hide) #player { width: 100vw !important; height: 100vh !
 .fc-card .fc-count { position: absolute; top: .4rem; right: .4rem; background: #d9534f; color: #fff; border-radius: 10px; padding: 2px 8px; font-size: .75rem; }
 .fc-card .fc-title { font-size: .9rem; line-height: 1.2; }
 
-.fc-toast { position: fixed; left: 50%; bottom: 3rem; transform: translateX(-50%); z-index: 2147483647; background: rgba(20, 20, 20, .92); color: #fff; padding: .75rem 1.5rem; border-radius: 8px; font: 600 1.1rem system-ui, sans-serif; }
+.fc-toast { position: fixed; left: 50%; bottom: 3rem; transform: translateX(-50%); z-index: 2147483647; background: rgba(20, 20, 20, .92); color: #fff; padding: .75rem 1.5rem; border-radius: 8px; font: 600 1.1rem "Google Sans", system-ui, sans-serif; }
 
 /* Our overlays (content/player.js): bigger for the sofa; the button inside shows focus, not the whole card. */
 html.fc-tv #player > div[style*="2147483647"] { zoom: 1.5; }
@@ -30,7 +30,7 @@ html.fc-tv #player > div[style*="2147483647"]:focus { outline: none !important; 
 
 /* Launcher (docs/index.html): choose the site address. */
 html.fc-launcher, html.fc-launcher body { margin: 0; height: 100%; background: #111; color: #eee; }
-.fc-launch { height: 100%; display: grid; place-content: center; gap: 1.5rem; text-align: center; font: 1.4rem/1.4 system-ui, sans-serif; }
+.fc-launch { height: 100%; display: grid; place-content: center; gap: 1.5rem; text-align: center; font: 1.4rem/1.4 "Google Sans", system-ui, sans-serif; }
 .fc-launch h1 { font-size: 3rem; margin: 0; }
 .fc-launch .fc-opening { font-size: 2rem; margin: 0; }
 .fc-launch .fc-hint { color: #aaa; margin: 0; }

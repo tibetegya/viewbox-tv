@@ -1,16 +1,19 @@
 // Jellyfin-style shell: hides the site's own UI (it stays in the DOM for data and the player) and draws our screens.
 // Screens draw as early as possible: at document start from the last data seen (cache.js), or as a skeleton the first
 // time, then refresh in place when the site's page has loaded (stale-while-revalidate).
+import { isDesktop } from './desktop.js';
 import css from './jellyfin.css';
-import { h, header, epLabel, toast } from './ui.js';
+import { h, epLabel, toast } from './ui.js';
 import { homeView, favouritesView, libraryView, searchView } from './views.js';
 import { sidebar } from './sidebar.js';
 import { detailsView } from './details.js';
 import { settingsView } from './settings.js';
+import { checkSignedIn } from './signin.js';
 import { profilesView } from './profileScreen.js';
+import { serviceFromHash } from './services.js';
 import { loadProfiles, wasChosen, markChosen } from './profiles.js';
 import { createOsd } from './osd.js';
-import { parseHome, parseDetails, parseLibraryPage, metaCache, img } from './data.js';
+import { parseHome, emptyHome, parseDetails, parseLibraryPage, metaCache, img } from './data.js';
 import { findEp } from './meta.js';
 import { cache, same } from './cache.js';
 
@@ -19,13 +22,15 @@ function route(path) {
   if (path === '/' || path === '/home') {
     if (location.hash === '#settings') return { render: (app) => settingsView(app), skeleton: 'plain', side: 'settings' };
     if (location.hash === '#profiles' || location.hash === '#profiles-manage') return { id: 'profiles', render: (app) => profilesView(app, { manage: location.hash === '#profiles-manage' }) };
+    const sv = serviceFromHash(location.hash);
+    if (sv && (sv.kind === 'tv' || isDesktop())) return { render: (app) => libraryView(app, sv.kind, null, sv.service), skeleton: 'grid', side: sv.kind };
     // "Who's watching?" first when the app opens with 2+ profiles (Nuvio-style); drawn in place of Home.
     if (!location.hash && !wasChosen()) {
       if (loadProfiles().length >= 2) return { id: 'picker', render: (app) => profilesView(app, { onDone: () => redraw() }) };
       markChosen(); // one profile (or none): nothing to pick this session
     }
     // The site's carousel is a different pick on every load: a changed hero alone doesn't redraw Home (it's saved for next time).
-    return { key: 'home', fresh: () => parseHome(document), render: homeView, skeleton: 'home', side: 'home', same: (a, b) => same({ ...a, hero: null }, { ...b, hero: null }) };
+    return { key: 'home', fresh: () => parseHome(document), empty: emptyHome, render: homeView, skeleton: 'home', side: 'home', same: (a, b) => same({ ...a, hero: null }, { ...b, hero: null }) };
   }
   if (/^\/mylists\//.test(path)) return { render: (app) => favouritesView(app), skeleton: 'grid', side: 'favourites' };
   const lib = /^\/show\/(tvshows|movies)/.exec(path);
@@ -58,9 +63,7 @@ function skeleton(kind, side) {
   }
   if (kind === 'grid') return rail(h('div', { class: 'jf-pagetitle' }, bar('220px')), h('div', { class: 'jf-grid' }, Array.from({ length: 14 }, () => skelCard('portrait'))));
   if (kind === 'details') {
-    return [header({ title: ' ' }), h('main', { class: 'jf-main' }, h('div', { class: 'jf-details' },
-      h('div', { class: 'jf-details__poster jf-skel' }),
-      h('div', { class: 'jf-details__body jf-skel-body' }, bar('40%'), bar('25%'), bar('180px'), bar('90%'), bar('85%'), bar('60%'))))];
+    return [h('main', { class: 'jf-main vb-d' }, h('div', { class: 'vb-d__hero' }, h('div', { class: 'jf-skel vb-d__skel' }), h('div', { class: 'vb-d__buttons' }, bar('190px')), bar('46%'), bar('42%'), bar('24%')))];
   }
   return side ? rail() : [];
 }
@@ -96,6 +99,7 @@ let drawn = null; // { data, signedIn } the screen was drawn with at document st
 
 function mount(parent) {
   document.documentElement.classList.add('fc-shell');
+  if (isDesktop()) document.documentElement.classList.add('fc-desktop');
   (document.head || document.documentElement).appendChild(document.createElement('style')).textContent = css;
   app = parent.appendChild(h('div', { id: 'fc-app' }));
 }
@@ -111,7 +115,8 @@ export function bootShell() {
 
 // Draw a screen before the page has loaded: from the cache, a screen that needs no page data (the picker), or a skeleton.
 function draw(r) {
-  const stale = r.key ? cache.get(r.key) : undefined;
+  let stale = r.key ? cache.get(r.key) : undefined;
+  if (r.empty && r.empty(stale)) stale = undefined; // draw the skeleton instead
   app.replaceChildren();
   try {
     if (stale !== undefined) { r.render(app, stale); drawn = { id: r.id, data: stale, signedIn: localStorage.getItem('fc-tv-signed-in') }; return; }
@@ -142,11 +147,11 @@ export function unmountShell() {
 const focusPath = () => {
   const el = document.activeElement;
   const sec = el && app.contains(el) && el.closest('.jf-section');
-  return sec ? [[...app.querySelectorAll('.jf-section')].indexOf(sec), [...sec.querySelectorAll('.jf-card')].indexOf(el.closest('.jf-card'))] : null;
+  return sec ? [[...app.querySelectorAll('.jf-section')].indexOf(sec), [...sec.querySelectorAll('.jf-card, .vb-ep')].indexOf(el.closest('.jf-card, .vb-ep'))] : null;
 };
 const restoreFocus = (p) => {
   const sec = p && app.querySelectorAll('.jf-section')[p[0]];
-  const target = sec && (sec.querySelectorAll('.jf-card')[p[1]] || sec.querySelector('.jf-card'));
+  const target = sec && (sec.querySelectorAll('.jf-card, .vb-ep')[p[1]] || sec.querySelector('.jf-card, .vb-ep'));
   if (target) { target.focus({ preventScroll: true }); target.scrollIntoView({ block: 'nearest', inline: 'nearest' }); }
 };
 
@@ -156,8 +161,9 @@ export function startShell() {
   if (!r) return null;
   if (!app) mount(document.body);
   const fresh = r.key ? r.fresh() : undefined;
-  if (r.key) cache.set(r.key, fresh);
+  if (r.key && !(r.empty && r.empty(fresh))) cache.set(r.key, fresh);
   const signedIn = document.querySelector('a[href="/account"]') ? '1' : '0';
+  checkSignedIn(signedIn === '1');
   const upToDate = drawn && drawn.id === r.id && (r.key ? (r.same || same)(drawn.data, fresh) && drawn.signedIn === signedIn : true);
   if (!upToDate) {
     const where = focusPath();
@@ -170,6 +176,7 @@ export function startShell() {
   // Home ⇄ Settings is a hash change on the same page: redraw instead of reloading.
   if (location.pathname === '/' || location.pathname === '/home') {
     window.addEventListener('hashchange', () => {
+      if (!app) return; // the site's own page is showing
       const r2 = route(location.pathname);
       app.replaceChildren();
       app.scrollTop = 0;
